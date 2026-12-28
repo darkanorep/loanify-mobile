@@ -11,8 +11,10 @@ import {
 } from "react-native";
 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { register } from "../api/auth";
 
 import { Ionicons } from "@expo/vector-icons";
+import { router } from "expo-router";
 
 // Warm Financial Clarity
 const colors = {
@@ -140,12 +142,17 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
   const [country, setCountry] = useState(countries[0]);
   const [countryOpen, setCountryOpen] = useState(false);
   const [phoneFocused, setPhoneFocused] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [signupError, setSignupError] = useState("");
 
   function preview(message: string) {
     Alert.alert("Loanify", message);
   }
 
-  function handleSignup() {
+  async function handleSignup() {
+    if (submitting) return;
+    setSignupError("");
+
     if (
       !firstName.trim() ||
       !lastName.trim() ||
@@ -166,7 +173,41 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
       return;
     }
 
-    preview("The signup form is ready. API submission is pending.");
+    const raw = phone.trim();
+    const digits = raw.replace(/\D/g, "");
+    const phoneNumber = raw.startsWith("+")
+      ? `+${digits}`
+      : `${country.code}${digits.replace(/^0+/, "")}`;
+
+    if (!/^\+\d{8,15}$/.test(phoneNumber)) {
+      Alert.alert("Invalid phone", "Please enter a valid phone number.");
+      return;
+    }
+
+    setSubmitting(true);
+
+    try {
+      const signupEmail = email.trim();
+
+      await register({
+        first_name: firstName.trim(),
+        middle_name: middleName.trim() || undefined,
+        last_name: lastName.trim(),
+        email: signupEmail,
+        phone_number: phoneNumber,
+        username: username.trim(),
+        password,
+      });
+
+      router.replace({
+        pathname: "/verify-otp",
+        params: { email: signupEmail },
+      });
+    } catch (error: any) {
+      setSignupError(error.message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -342,16 +383,38 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
                 </Text>
               </View>
 
+              {signupError !== "" && (
+                <View
+                  style={styles.errorBanner}
+                  accessibilityRole="alert"
+                  accessibilityLiveRegion="polite"
+                >
+                  <Ionicons
+                    name="alert-circle-outline"
+                    size={22}
+                    color="#991b1b"
+                  />
+                  <View style={styles.errorContent}>
+                    <Text style={styles.errorTitle}>Signup failed</Text>
+                    <Text style={styles.errorText}>{signupError}</Text>
+                  </View>
+                </View>
+              )}
+
               {/* Signup button */}
               <Pressable
                 onPress={handleSignup}
+                disabled={submitting}
                 accessibilityRole="button"
+                accessibilityState={{ disabled: submitting, busy: submitting }}
                 style={({ pressed }) => [
                   styles.primaryButton,
-                  pressed && styles.pressed,
+                  (pressed || submitting) && styles.pressed,
                 ]}
               >
-                <Text style={styles.primaryText}>SIGNUP</Text>
+                <Text style={styles.primaryText}>
+                  {submitting ? "SIGNING UP..." : "SIGNUP"}
+                </Text>
               </Pressable>
 
               {/* Divider */}
@@ -440,6 +503,28 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
 }
 
 const styles = StyleSheet.create({
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 12,
+    padding: 16,
+    borderRadius: 12,
+    backgroundColor: "#fef2f2",
+    borderWidth: 1,
+    borderColor: "#fecaca",
+  },
+  errorContent: { flex: 1, gap: 4 },
+  errorTitle: {
+    fontFamily: fonts.semibold,
+    fontSize: 14,
+    color: "#991b1b",
+  },
+  errorText: {
+    fontFamily: fonts.regular,
+    fontSize: 14,
+    lineHeight: 21,
+    color: "#991b1b",
+  },
   flex: {
     flex: 1,
     minWidth: 0,
