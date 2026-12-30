@@ -1,224 +1,243 @@
 import { Ionicons } from "@expo/vector-icons";
-import { router, useLocalSearchParams } from "expo-router";
-import { useEffect, useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { StatusBar } from "expo-status-bar";
+import { useState } from "react";
 import {
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { verifyOtp } from "../api/auth";
+import OtpInput, { OtpStatus } from "../components/OtpInput";
+
+const CODE_LENGTH = 6;
 
 export default function VerifyOtpScreen() {
+  const router = useRouter();
   const { email } = useLocalSearchParams<{ email?: string }>();
-
   const [code, setCode] = useState("");
-  const [focused, setFocused] = useState(false);
-  const [seconds, setSeconds] = useState(45);
-  const [verifying, setVerifying] = useState(false);
+  const [status, setStatus] = useState<OtpStatus>("idle");
+  const [message, setMessage] = useState("");
+  const canVerify = code.length === CODE_LENGTH && status === "idle";
 
-  const disabled = code.length < 6 || verifying;
+  const handleChange = (next: string) => {
+    setCode(next);
+    setStatus("idle");
+    setMessage("");
+  };
 
-  useEffect(() => {
-    if (seconds <= 0) return;
-
-    const timer = setTimeout(() => {
-      setSeconds((value) => value - 1);
-    }, 1000);
-
-    return () => clearTimeout(timer);
-  }, [seconds]);
-
-  async function handleVerify() {
-    if (disabled) return;
-
+  const handleVerify = async () => {
     if (!email) {
-      Alert.alert("Loanify", "Email is missing. Please sign up again.");
-      router.replace("/signup");
+      setMessage("Email is missing. Go back and sign up again.");
       return;
     }
-
-    setVerifying(true);
-
+    setStatus("verifying");
+    setMessage("");
     try {
-      await verifyOtp(email, code);
-      Alert.alert("Loanify", "Email verified. You can now log in.");
-      router.replace("/login");
-    } catch (error) {
-      Alert.alert(
-        "Verification failed",
-        error instanceof Error ? error.message : "Something went wrong.",
-      );
-    } finally {
-      setVerifying(false);
+      const isValid = await verifyOtp(email, code);
+      setStatus(isValid ? "success" : "error");
+      if (!isValid) setMessage("Wrong code. Check it and try again.");
+    } catch {
+      setStatus("idle");
+      setMessage("Couldn't verify the code. Please try again.");
     }
-  }
+  };
 
   return (
     <SafeAreaView style={styles.safe}>
+      <StatusBar style="light" />
+
       <KeyboardAvoidingView
-        style={styles.screen}
+        style={styles.flex}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <View style={styles.content}>
-          <View style={styles.header}>
+        <ScrollView
+          contentContainerStyle={styles.page}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.content}>
             <View style={styles.iconCircle}>
-              <Ionicons name="mail-outline" size={26} color="#D96B43" />
+              <Ionicons name="mail-outline" size={24} color="#d96b43" />
             </View>
 
             <Text style={styles.title}>Enter verification code</Text>
 
-            <Text style={styles.subtitle}>
-              Enter the 6-digit code sent to {email ?? "your email"}.
+            <Text style={styles.description}>
+              Enter the {CODE_LENGTH}-digit code sent to {email ?? "your email"}
+              .
             </Text>
 
-            <Pressable onPress={() => router.replace("/signup")}>
-              <Text style={styles.accent}>Change email</Text>
+            <Pressable onPress={() => router.back()} hitSlop={8}>
+              <Text style={styles.link}>Change email</Text>
+            </Pressable>
+
+            <View style={styles.fields}>
+              <Text style={styles.label}>{CODE_LENGTH}-Digit Code</Text>
+              <OtpInput
+                value={code}
+                onChange={handleChange}
+                length={CODE_LENGTH}
+                status={status}
+                onSuccessAnimationEnd={() => router.replace("/login")}
+              />
+              {message ? (
+                <Text
+                  style={styles.description}
+                  accessibilityLiveRegion="polite"
+                >
+                  {message}
+                </Text>
+              ) : null}
+            </View>
+
+            <Pressable
+              onPress={handleVerify}
+              disabled={!canVerify}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canVerify }}
+              style={[
+                styles.verifyButton,
+                canVerify && styles.verifyButtonReady,
+              ]}
+            >
+              <Text
+                style={[styles.buttonText, canVerify && styles.buttonTextReady]}
+              >
+                {status === "verifying" ? "VERIFYING..." : "VERIFY CODE"}
+              </Text>
+            </Pressable>
+
+            <View style={styles.resend}>
+              <Text style={styles.description}>
+                Didn&apos;t receive the code?
+              </Text>
+              <Text style={styles.link}>Resend Code</Text>
+            </View>
+          </View>
+
+          <View style={styles.footer}>
+            <Text style={styles.description}>Back to </Text>
+            <Pressable onPress={() => router.replace("/login")} hitSlop={8}>
+              <Text style={styles.link}>Login</Text>
             </Pressable>
           </View>
-
-          <Text style={styles.label}>6-Digit Code</Text>
-
-          <View style={styles.codeContainer}>
-            {Array.from({ length: 6 }, (_, index) => (
-              <View
-                key={index}
-                style={[
-                  styles.box,
-                  focused &&
-                    index === Math.min(code.length, 5) &&
-                    styles.activeBox,
-                ]}
-              >
-                <Text style={styles.digit}>{code[index] ?? ""}</Text>
-              </View>
-            ))}
-
-            <TextInput
-              style={styles.input}
-              value={code}
-              onChangeText={(value) =>
-                setCode(value.replace(/\D/g, "").slice(0, 6))
-              }
-              keyboardType="number-pad"
-              maxLength={6}
-              editable={!verifying}
-              textContentType="oneTimeCode"
-              accessibilityLabel="Six digit code"
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
-            />
-          </View>
-
-          <Pressable
-            style={[styles.verifyButton, disabled && styles.dimmed]}
-            disabled={disabled}
-            onPress={handleVerify}
-            accessibilityRole="button"
-          >
-            <Text style={styles.buttonText}>
-              {verifying ? "VERIFYING..." : "VERIFY CODE"}
-            </Text>
-          </Pressable>
-
-          <View style={styles.resendRow}>
-            <Text style={styles.subtitle}>Didn't receive the code?</Text>
-            <Text style={styles.accent}>
-              {seconds > 0
-                ? `Resend in 00:${String(seconds).padStart(2, "0")}`
-                : "Resend Code"}
-            </Text>
-          </View>
-        </View>
-
-        <Pressable
-          style={styles.footer}
-          onPress={() => router.replace("/login")}
-        >
-          <Text style={styles.subtitle}>
-            Back to <Text style={styles.accent}>Login</Text>
-          </Text>
-        </Pressable>
+        </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: "#101C2C" },
-  screen: { flex: 1, paddingHorizontal: 24, paddingBottom: 20 },
+  safe: {
+    flex: 1,
+    backgroundColor: "#101c2c",
+  },
+
+  flex: {
+    flex: 1,
+  },
+
+  page: {
+    flexGrow: 1,
+    paddingHorizontal: 24,
+    paddingVertical: 24,
+    justifyContent: "space-between",
+    gap: 32,
+  },
+
   content: {
     flex: 1,
     justifyContent: "center",
-    width: "100%",
-    maxWidth: 400,
-    alignSelf: "center",
+    alignItems: "center",
+    gap: 12,
   },
-  header: { alignItems: "center", gap: 10, marginBottom: 32 },
+
   iconCircle: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
     backgroundColor: "#122033",
     borderWidth: 1,
-    borderColor: "#344052",
+    borderColor: "#334155",
     alignItems: "center",
     justifyContent: "center",
   },
+
   title: {
-    color: "#FFFFFF",
+    fontFamily: "PlusJakartaSans_700Bold",
     fontSize: 24,
-    fontWeight: "700",
+    lineHeight: 31,
+    color: "#ffffff",
     textAlign: "center",
   },
-  subtitle: {
-    color: "#CBD5E1",
+
+  description: {
+    fontFamily: "PlusJakartaSans_400Regular",
     fontSize: 14,
-    textAlign: "center",
     lineHeight: 21,
-  },
-  accent: { color: "#D96B43", fontSize: 14, fontWeight: "600" },
-  label: {
-    color: "#FFFFFF",
-    fontSize: 13,
-    fontWeight: "500",
+    color: "#cbd5e1",
     textAlign: "center",
-    marginBottom: 12,
   },
-  codeContainer: { flexDirection: "row", gap: 8, marginBottom: 24 },
-  box: {
-    flex: 1,
-    height: 56,
-    borderRadius: 12,
-    backgroundColor: "#122033",
-    borderWidth: 1,
-    borderColor: "#465365",
+
+  link: {
+    fontFamily: "PlusJakartaSans_600SemiBold",
+    fontSize: 14,
+    color: "#d96b43",
+  },
+
+  fields: {
+    width: "100%",
+    alignItems: "center",
+    gap: 8,
+    marginTop: 16,
+  },
+
+  label: {
+    fontFamily: "PlusJakartaSans_500Medium",
+    fontSize: 12,
+    color: "#ffffff",
+  },
+
+  verifyButton: {
+    width: "100%",
+    minHeight: 48,
+    borderRadius: 9999,
+    backgroundColor: "#e2e8f0",
     alignItems: "center",
     justifyContent: "center",
   },
-  activeBox: { borderColor: "#D96B43" },
-  digit: { color: "#FFFFFF", fontSize: 22, fontWeight: "600" },
-  input: { ...StyleSheet.absoluteFillObject, opacity: 0 },
-  verifyButton: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 30,
-    paddingVertical: 16,
-    alignItems: "center",
-    marginBottom: 24,
+
+  verifyButtonReady: {
+    backgroundColor: "#d96b43",
   },
-  dimmed: { opacity: 0.7 },
+
   buttonText: {
-    color: "#101C2C",
-    fontWeight: "700",
+    fontFamily: "PlusJakartaSans_700Bold",
+    fontSize: 12,
     letterSpacing: 1,
-    fontSize: 14,
+    color: "#475569",
   },
-  resendRow: { alignItems: "center", gap: 6 },
-  footer: { alignItems: "center", paddingVertical: 12 },
+
+  buttonTextReady: {
+    color: "#101c2c",
+  },
+
+  resend: {
+    alignItems: "center",
+    gap: 4,
+    marginTop: 8,
+  },
+
+  footer: {
+    flexDirection: "row",
+    justifyContent: "center",
+    alignItems: "center",
+  },
 });
