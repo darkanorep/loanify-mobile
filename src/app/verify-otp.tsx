@@ -28,7 +28,8 @@ export default function VerifyOtpScreen() {
   const [isResending, setIsResending] = useState(false);
   const canVerify =
     code.length === CODE_LENGTH && status === "idle" && !isResending;
-  const [cooldown, setCooldown] = useState(0);
+  // A code was just sent when this screen opens, so start counting down.
+  const [cooldown, setCooldown] = useState(RESEND_COOLDOWN_SECONDS);
   const canResend =
     !isResending &&
     cooldown === 0 &&
@@ -111,7 +112,15 @@ export default function VerifyOtpScreen() {
               .
             </Text>
 
-            <Pressable onPress={() => router.back()} hitSlop={8}>
+            <Pressable
+              onPress={() =>
+                router.replace({
+                  pathname: "/login",
+                  params: { mode: "signup" },
+                })
+              }
+              hitSlop={8}
+            >
               <Text style={styles.link}>Change email</Text>
             </Pressable>
 

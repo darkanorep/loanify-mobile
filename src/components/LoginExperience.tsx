@@ -1,24 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import {
-    AccessibilityInfo,
-    Alert,
-    Animated,
-    BackHandler,
-    Easing,
-    Keyboard,
-    KeyboardAvoidingView,
-    Platform,
-    Pressable,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    View,
+  AccessibilityInfo,
+  Alert,
+  Animated,
+  BackHandler,
+  Easing,
+  Keyboard,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 
+import { login, resendOtp } from "../api/auth";
+import { ApiError } from "../api/client";
+
 import {
-    SafeAreaView,
-    useSafeAreaInsets,
+  SafeAreaView,
+  useSafeAreaInsets,
 } from "react-native-safe-area-context";
 
 import SignupForm from "../components/SignupForm";
@@ -29,10 +32,10 @@ import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 
 import {
-    PlusJakartaSans_400Regular,
-    PlusJakartaSans_500Medium,
-    PlusJakartaSans_600SemiBold,
-    PlusJakartaSans_700Bold,
+  PlusJakartaSans_400Regular,
+  PlusJakartaSans_500Medium,
+  PlusJakartaSans_600SemiBold,
+  PlusJakartaSans_700Bold,
 } from "@expo-google-fonts/plus-jakarta-sans";
 
 // Warm Financial Clarity
@@ -48,6 +51,9 @@ const C = {
   muted: "#94a3b8",
   border: "#e2e8f0",
   input: "#f1f5f9",
+  danger: "#b91c1c",
+  dangerBorder: "#dc2626",
+  dangerSurface: "#fef2f2",
 };
 
 const F = {
@@ -56,6 +62,8 @@ const F = {
   semibold: "PlusJakartaSans_600SemiBold",
   bold: "PlusJakartaSans_700Bold",
 };
+
+const NO_ERRORS = { username: "", password: "", form: "" };
 
 // Animation helper
 function range(
@@ -89,7 +97,6 @@ function LogoBar({
   accent?: boolean;
 }) {
   const growth = range(progress, start, end);
-
   const offset = range(progress, start, end, height / 2, 0);
 
   return (
@@ -111,17 +118,13 @@ function LogoBar({
 // Animated splash logo
 function AnimatedSplashLogo({ progress }: { progress: Animated.Value }) {
   const boxOpacity = range(progress, 0, 0.1, 0.4, 1);
-
   const boxScale = range(progress, 0, 0.1, 0.85, 1);
 
   return (
     <Animated.View
       style={[
         logoStyles.box,
-        {
-          opacity: boxOpacity,
-          transform: [{ scale: boxScale }],
-        },
+        { opacity: boxOpacity, transform: [{ scale: boxScale }] },
       ]}
     >
       <LogoBar
@@ -131,7 +134,6 @@ function AnimatedSplashLogo({ progress }: { progress: Animated.Value }) {
         start={0.06}
         end={0.16}
       />
-
       <LogoBar
         progress={progress}
         left={13.76}
@@ -139,7 +141,6 @@ function AnimatedSplashLogo({ progress }: { progress: Animated.Value }) {
         start={0.12}
         end={0.23}
       />
-
       <LogoBar
         progress={progress}
         left={19.52}
@@ -161,7 +162,6 @@ const logoStyles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.14)",
   },
-
   bar: {
     position: "absolute",
     bottom: "23%",
@@ -185,7 +185,6 @@ function HeaderBar({
   accent?: boolean;
 }) {
   const scale = range(progress, start, end);
-
   const offset = range(progress, start, end, height / 2, 0);
 
   return (
@@ -200,6 +199,18 @@ function HeaderBar({
         },
       ]}
     />
+  );
+}
+
+// Inline validation message
+function FieldError({ message }: { message: string }) {
+  if (!message) return null;
+
+  return (
+    <View style={s.errorRow} accessibilityLiveRegion="polite">
+      <Ionicons name="alert-circle" size={14} color={C.danger} />
+      <Text style={s.errorText}>{message}</Text>
+    </View>
   );
 }
 
@@ -283,16 +294,50 @@ export default function LoginExperience({
     extrapolate: "clamp",
   });
 
-  const [size, setSize] = useState({
-    width: 0,
-    height: 0,
-  });
+  const [size, setSize] = useState({ width: 0, height: 0 });
 
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [visible, setVisible] = useState(false);
   const [remember, setRemember] = useState(false);
   const [focused, setFocused] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [errors, setErrors] = useState(NO_ERRORS);
+  const submitting = useRef(false);
+  const shake = useRef(new Animated.Value(0)).current;
+
+  // Show messages and shake the fields to draw attention to them.
+  function showErrors(next: Partial<typeof NO_ERRORS>) {
+    setErrors({ ...NO_ERRORS, ...next });
+
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((reduced) => {
+        if (reduced) return;
+        Animated.sequence(
+          [-10, 10, -8, 8, -4, 0].map((toValue) =>
+            Animated.timing(shake, {
+              toValue,
+              duration: 50,
+              useNativeDriver: true,
+            }),
+          ),
+        ).start();
+      })
+      .catch(() => {});
+  }
+
+  function clearError(field: "username" | "password") {
+    setErrors((current) => ({ ...current, [field]: "", form: "" }));
+  }
+
+  // Reset the login form on every switch, including the Android back button.
+  useEffect(() => {
+    setUsername("");
+    setPassword("");
+    setVisible(false);
+    setFocused("");
+    setErrors(NO_ERRORS);
+  }, [signup]);
 
   // One timeline controls the entire transition.
   const progress = useRef(new Animated.Value(intro ? 0 : 1)).current;
@@ -300,9 +345,7 @@ export default function LoginExperience({
   const measured = size.width > 0 && size.height > 0;
 
   useEffect(() => {
-    if (!intro || !measured || (!loaded && !fontError)) {
-      return;
-    }
+    if (!intro || !measured || (!loaded && !fontError)) return;
 
     let active = true;
     let animation: Animated.CompositeAnimation | undefined;
@@ -360,24 +403,49 @@ export default function LoginExperience({
     Alert.alert("Loanify", message);
   }
 
-  function handleLogin() {
-    if (!username.trim() || !password) {
-      preview("Enter your username and password.");
+  const handleLogin = async () => {
+    if (submitting.current) return;
+
+    const name = username.trim();
+    if (!name || !password) {
+      showErrors({
+        username: name ? "" : "Please enter your username.",
+        password: password ? "" : "Please enter your password.",
+      });
       return;
     }
 
-    preview("Login is not connected yet.");
-  }
+    submitting.current = true;
+    setLoading(true);
+    setErrors(NO_ERRORS);
+    Keyboard.dismiss();
+
+    try {
+      await login(name, password);
+      // TODO: save the token, then open your home screen.
+      Alert.alert("Loanify", "Login successful.");
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.status === 403 &&
+        error.data?.email
+      ) {
+        const { email } = error.data;
+        await resendOtp(email).catch(() => {});
+        router.push({ pathname: "/verify-otp", params: { email } });
+        return;
+      }
+      showErrors({
+        form: error instanceof Error ? error.message : "Please try again.",
+      });
+    } finally {
+      submitting.current = false;
+      setLoading(false);
+    }
+  };
 
   if (!loaded && !fontError) {
-    return (
-      <View
-        style={{
-          flex: 1,
-          backgroundColor: C.primary,
-        }}
-      />
-    );
+    return <View style={s.screen} />;
   }
 
   return (
@@ -445,11 +513,7 @@ export default function LoginExperience({
                 s.tagline,
                 {
                   opacity: Animated.multiply(taglineOpacity, modeOpacity),
-                  transform: [
-                    {
-                      translateY: Animated.add(taglineY, modeY),
-                    },
-                  ],
+                  transform: [{ translateY: Animated.add(taglineY, modeY) }],
                 },
               ]}
             >
@@ -467,14 +531,7 @@ export default function LoginExperience({
             <Animated.View
               style={[
                 s.surface,
-                {
-                  opacity: formOpacity,
-                  transform: [
-                    {
-                      translateY: formY,
-                    },
-                  ],
-                },
+                { opacity: formOpacity, transform: [{ translateY: formY }] },
               ]}
             >
               <ScrollView
@@ -495,77 +552,101 @@ export default function LoginExperience({
                     </Text>
                   </View>
 
-                  {/* Username */}
-                  <View style={s.field}>
-                    <Text style={s.label}>Username</Text>
+                  <Animated.View
+                    style={[s.form, { transform: [{ translateX: shake }] }]}
+                  >
+                    {/* Username */}
+                    <View style={s.field}>
+                      <Text style={s.label}>Username</Text>
 
-                    <View
-                      style={[s.inputBox, focused === "username" && s.focused]}
-                    >
-                      <Ionicons
-                        name="person-outline"
-                        size={20}
-                        color={C.secondaryText}
-                      />
-
-                      <TextInput
-                        style={s.input}
-                        value={username}
-                        onChangeText={setUsername}
-                        placeholder="yourusername"
-                        placeholderTextColor={C.muted}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        onFocus={() => setFocused("username")}
-                        onBlur={() => setFocused("")}
-                        accessibilityLabel="Username"
-                      />
-                    </View>
-                  </View>
-
-                  {/* Password */}
-                  <View style={s.field}>
-                    <Text style={s.label}>Password</Text>
-
-                    <View
-                      style={[s.inputBox, focused === "password" && s.focused]}
-                    >
-                      <Ionicons
-                        name="lock-closed-outline"
-                        size={20}
-                        color={C.secondaryText}
-                      />
-
-                      <TextInput
-                        style={s.input}
-                        value={password}
-                        onChangeText={setPassword}
-                        placeholder="••••••••"
-                        placeholderTextColor={C.muted}
-                        secureTextEntry={!visible}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        onFocus={() => setFocused("password")}
-                        onBlur={() => setFocused("")}
-                        accessibilityLabel="Password"
-                      />
-
-                      <Pressable
-                        onPress={() => setVisible(!visible)}
-                        accessibilityRole="button"
-                        accessibilityLabel={
-                          visible ? "Hide password" : "Show password"
-                        }
-                        hitSlop={8}
+                      <View
+                        style={[
+                          s.inputBox,
+                          focused === "username" && s.focused,
+                          !!errors.username && s.invalid,
+                        ]}
                       >
                         <Ionicons
-                          name={visible ? "eye-off-outline" : "eye-outline"}
+                          name="person-outline"
                           size={20}
-                          color={C.secondaryText}
+                          color={errors.username ? C.danger : C.secondaryText}
                         />
-                      </Pressable>
+
+                        <TextInput
+                          style={s.input}
+                          value={username}
+                          onChangeText={(text) => {
+                            setUsername(text);
+                            clearError("username");
+                          }}
+                          placeholder="yourusername"
+                          placeholderTextColor={C.muted}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          onFocus={() => setFocused("username")}
+                          onBlur={() => setFocused("")}
+                          accessibilityLabel="Username"
+                        />
+                      </View>
+
+                      <FieldError message={errors.username} />
                     </View>
-                  </View>
+
+                    {/* Password */}
+                    <View style={s.field}>
+                      <Text style={s.label}>Password</Text>
+
+                      <View
+                        style={[
+                          s.inputBox,
+                          focused === "password" && s.focused,
+                          !!errors.password && s.invalid,
+                        ]}
+                      >
+                        <Ionicons
+                          name="lock-closed-outline"
+                          size={20}
+                          color={errors.password ? C.danger : C.secondaryText}
+                        />
+
+                        <TextInput
+                          style={s.input}
+                          value={password}
+                          onChangeText={(text) => {
+                            setPassword(text);
+                            clearError("password");
+                          }}
+                          placeholder="••••••••"
+                          placeholderTextColor={C.muted}
+                          secureTextEntry={!visible}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          onFocus={() => setFocused("password")}
+                          onBlur={() => setFocused("")}
+                          onSubmitEditing={handleLogin}
+                          returnKeyType="go"
+                          accessibilityLabel="Password"
+                        />
+
+                        <Pressable
+                          onPress={() => setVisible(!visible)}
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            visible ? "Hide password" : "Show password"
+                          }
+                          hitSlop={8}
+                        >
+                          <Ionicons
+                            name={visible ? "eye-off-outline" : "eye-outline"}
+                            size={20}
+                            color={C.secondaryText}
+                          />
+                        </Pressable>
+                      </View>
+
+                      <FieldError message={errors.password} />
+                    </View>
+                  </Animated.View>
 
                   {/* Remember me */}
                   <View style={s.options}>
@@ -573,9 +654,7 @@ export default function LoginExperience({
                       style={s.row}
                       onPress={() => setRemember(!remember)}
                       accessibilityRole="checkbox"
-                      accessibilityState={{
-                        checked: remember,
-                      }}
+                      accessibilityState={{ checked: remember }}
                     >
                       <View style={[s.checkbox, remember && s.checked]}>
                         {remember && (
@@ -599,21 +678,29 @@ export default function LoginExperience({
                     </Pressable>
                   </View>
 
+                  {/* Server error, e.g. wrong password */}
+                  <FieldError message={errors.form} />
+
                   {/* Login */}
                   <Pressable
-                    style={({ pressed }) => [s.button, pressed && s.pressed]}
+                    style={({ pressed }) => [
+                      s.button,
+                      (pressed || loading) && s.pressed,
+                    ]}
                     onPress={handleLogin}
+                    disabled={loading}
                     accessibilityRole="button"
+                    accessibilityState={{ disabled: loading, busy: loading }}
                   >
-                    <Text style={s.buttonText}>LOGIN</Text>
+                    <Text style={s.buttonText}>
+                      {loading ? "LOGGING IN..." : "LOGIN"}
+                    </Text>
                   </Pressable>
 
                   {/* Divider */}
                   <View style={s.divider}>
                     <View style={s.line} />
-
                     <Text style={s.small}>or continue with</Text>
-
                     <View style={s.line} />
                   </View>
 
@@ -626,7 +713,6 @@ export default function LoginExperience({
                       }
                     >
                       <Ionicons name="logo-google" size={18} color={C.white} />
-
                       <Text style={s.socialText}>Google</Text>
                     </Pressable>
 
@@ -637,7 +723,6 @@ export default function LoginExperience({
                       }
                     >
                       <Ionicons name="logo-apple" size={20} color={C.white} />
-
                       <Text style={s.socialText}>Apple</Text>
                     </Pressable>
                   </View>
@@ -699,19 +784,9 @@ export default function LoginExperience({
 }
 
 const s = StyleSheet.create({
-  flex: {
-    flex: 1,
-  },
-
-  safe: {
-    flex: 1,
-    backgroundColor: C.primary,
-  },
-
-  screen: {
-    flex: 1,
-    backgroundColor: C.primary,
-  },
+  flex: { flex: 1 },
+  safe: { flex: 1, backgroundColor: C.primary },
+  screen: { flex: 1, backgroundColor: C.primary },
 
   // Continuous navy header
   header: {
@@ -720,43 +795,12 @@ const s = StyleSheet.create({
     gap: 16,
     overflow: "hidden",
   },
-
-  brandRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-
-  logoSlot: {
-    width: 32,
-    height: 32,
-  },
-
-  movingLogo: {
-    position: "absolute",
-    top: 24,
-    left: 24,
-    zIndex: 10,
-  },
-
-  brand: {
-    fontFamily: F.bold,
-    fontSize: 20,
-    lineHeight: 26,
-    color: C.white,
-  },
-
-  accent: {
-    color: C.accent,
-  },
-
-  tagline: {
-    fontFamily: F.bold,
-    fontSize: 28,
-    lineHeight: 35,
-    color: C.white,
-  },
-
+  brandRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  logoSlot: { width: 32, height: 32 },
+  movingLogo: { position: "absolute", top: 24, left: 24, zIndex: 10 },
+  brand: { fontFamily: F.bold, fontSize: 20, lineHeight: 26, color: C.white },
+  accent: { color: C.accent },
+  tagline: { fontFamily: F.bold, fontSize: 28, lineHeight: 35, color: C.white },
   decoration: {
     position: "absolute",
     bottom: 0,
@@ -766,12 +810,7 @@ const s = StyleSheet.create({
     gap: 4,
     opacity: 0.15,
   },
-
-  decorBar: {
-    width: 16,
-    borderTopLeftRadius: 4,
-    borderTopRightRadius: 4,
-  },
+  decorBar: { width: 16, borderTopLeftRadius: 4, borderTopRightRadius: 4 },
 
   // Login surface
   surface: {
@@ -781,45 +820,18 @@ const s = StyleSheet.create({
     borderTopRightRadius: 12,
     overflow: "hidden",
   },
-
-  content: {
-    flexGrow: 1,
-    paddingHorizontal: 24,
-    paddingTop: 24,
-  },
-
-  form: {
-    gap: 24,
-  },
-
-  heading: {
-    gap: 4,
-  },
-
-  title: {
-    fontFamily: F.bold,
-    fontSize: 24,
-    lineHeight: 31,
-    color: C.text,
-  },
-
+  content: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 24 },
+  form: { gap: 24 },
+  heading: { gap: 4 },
+  title: { fontFamily: F.bold, fontSize: 24, lineHeight: 31, color: C.text },
   description: {
     fontFamily: F.regular,
     fontSize: 14,
     lineHeight: 21,
     color: C.secondaryText,
   },
-
-  field: {
-    gap: 4,
-  },
-
-  label: {
-    fontFamily: F.medium,
-    fontSize: 12,
-    color: C.text,
-  },
-
+  field: { gap: 4 },
+  label: { fontFamily: F.medium, fontSize: 12, color: C.text },
   inputBox: {
     minHeight: 48,
     flexDirection: "row",
@@ -831,12 +843,19 @@ const s = StyleSheet.create({
     borderColor: C.border,
     borderRadius: 9999,
   },
-
-  focused: {
-    backgroundColor: C.white,
-    borderColor: C.primary,
+  focused: { backgroundColor: C.white, borderColor: C.primary },
+  invalid: {
+    backgroundColor: C.dangerSurface,
+    borderColor: C.dangerBorder,
   },
-
+  errorRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  errorText: {
+    flex: 1,
+    fontFamily: F.regular,
+    fontSize: 12,
+    lineHeight: 18,
+    color: C.danger,
+  },
   input: {
     flex: 1,
     minWidth: 0,
@@ -845,13 +864,7 @@ const s = StyleSheet.create({
     color: C.text,
     paddingVertical: 8,
   },
-
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-
+  row: { flexDirection: "row", alignItems: "center", gap: 8 },
   options: {
     flexDirection: "row",
     alignItems: "center",
@@ -859,7 +872,6 @@ const s = StyleSheet.create({
     flexWrap: "wrap",
     gap: 8,
   },
-
   checkbox: {
     width: 18,
     height: 18,
@@ -869,12 +881,7 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
-  checked: {
-    backgroundColor: C.primary,
-    borderColor: C.primary,
-  },
-
+  checked: { backgroundColor: C.primary, borderColor: C.primary },
   button: {
     minHeight: 48,
     borderRadius: 9999,
@@ -882,41 +889,21 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
-  pressed: {
-    opacity: 0.8,
-  },
-
+  pressed: { opacity: 0.8 },
   buttonText: {
     fontFamily: F.semibold,
     fontSize: 12,
     letterSpacing: 1.5,
     color: C.white,
   },
-
-  divider: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 16,
-  },
-
+  divider: { flexDirection: "row", alignItems: "center", gap: 16 },
   line: {
     flex: 1,
     height: StyleSheet.hairlineWidth,
     backgroundColor: C.border,
   },
-
-  small: {
-    fontFamily: F.medium,
-    fontSize: 12,
-    color: C.secondaryText,
-  },
-
-  socialRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-
+  small: { fontFamily: F.medium, fontSize: 12, color: C.secondaryText },
+  socialRow: { flexDirection: "row", gap: 8 },
   social: {
     flex: 1,
     minHeight: 48,
@@ -927,19 +914,8 @@ const s = StyleSheet.create({
     justifyContent: "center",
     gap: 8,
   },
-
-  socialText: {
-    fontFamily: F.medium,
-    fontSize: 12,
-    color: C.white,
-  },
-
-  link: {
-    fontFamily: F.medium,
-    fontSize: 12,
-    color: C.secondary,
-  },
-
+  socialText: { fontFamily: F.medium, fontSize: 12, color: C.white },
+  link: { fontFamily: F.medium, fontSize: 12, color: C.secondary },
   footer: {
     marginTop: "auto",
     paddingTop: 24,

@@ -5,6 +5,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status?: number,
+    public data?: { email?: string } | null,
   ) {
     super(message);
     this.name = "ApiError";
@@ -20,6 +21,9 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
 
   try {
+    // Development only. Never log the body: it can contain passwords and OTPs.
+    if (__DEV__) console.log("POST", `${BASE_URL}${path}`);
+
     const response = await fetch(`${BASE_URL}${path}`, {
       method: "POST",
       headers: {
@@ -34,6 +38,11 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
     const data = await response.json().catch(() => null);
 
     if (!response.ok) {
+      // Development only: shows why the server rejected the request.
+      if (__DEV__) {
+        console.log("API error", response.status, path, JSON.stringify(data));
+      }
+
       const raw = data?.message ?? data?.error;
       const message = Array.isArray(raw) ? raw.join("\n") : raw;
 
@@ -42,6 +51,7 @@ export async function postJson<T>(path: string, body: unknown): Promise<T> {
           ? message
           : `Request failed (${response.status}).`,
         response.status,
+        data,
       );
     }
 

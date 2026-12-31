@@ -14,6 +14,10 @@ export function register(payload: RegisterPayload) {
   return postJson<unknown>("/api/auth/register", payload);
 }
 
+export function login(username: string, password: string) {
+  return postJson("/api/auth/login", { username, password });
+}
+
 export async function verifyOtp(email: string, otp: string): Promise<boolean> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 10000);

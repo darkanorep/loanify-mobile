@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   Alert,
-  Modal,
+  Animated,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +13,9 @@ import {
 
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { register } from "../api/auth";
+import { Country, defaultCountry } from "../utils/countries";
+import { getPhoneError, sanitizePhone, toNationalNumber } from "../utils/phone";
+import CountryPicker from "./CountryPicker";
 
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
@@ -21,25 +25,15 @@ const colors = {
   primary: "#101c2c",
   primaryHover: "#122033",
   secondary: "#a13f1d",
-  accent: "#d96b43",
   white: "#ffffff",
-  neutral: "#f7f9ff",
-  surfaceDim: "#f8fafc",
   container: "#f1f5f9",
   text: "#0f172a",
   secondaryText: "#475569",
   muted: "#94a3b8",
   border: "#e2e8f0",
-  logoBorder: "rgba(255,255,255,0.14)",
 };
 
-const spacing = {
-  xs: 4,
-  sm: 8,
-  md: 16,
-  lg: 24,
-  xl: 32,
-};
+const spacing = { xs: 4, sm: 8, md: 16, lg: 24, xl: 32 };
 
 const fonts = {
   regular: "PlusJakartaSans_400Regular",
@@ -48,14 +42,32 @@ const fonts = {
   bold: "PlusJakartaSans_700Bold",
 };
 
-const countries = [
-  { name: "Philippines", flag: "🇵🇭", code: "+63" },
-  { name: "United States", flag: "🇺🇸", code: "+1" },
-  { name: "Singapore", flag: "🇸🇬", code: "+65" },
-  { name: "United Kingdom", flag: "🇬🇧", code: "+44" },
-];
+type Errors = Partial<
+  Record<
+    | "firstName"
+    | "lastName"
+    | "phone"
+    | "email"
+    | "username"
+    | "password"
+    | "agreed",
+    string
+  >
+>;
+
+function FieldError({ message }: { message?: string }) {
+  if (!message) return null;
+
+  return (
+    <View style={styles.errorRow} accessibilityLiveRegion="polite">
+      <Ionicons name="alert-circle" size={14} color="#b91c1c" />
+      <Text style={styles.fieldErrorText}>{message}</Text>
+    </View>
+  );
+}
 
 type FieldProps = {
+  error?: string;
   label: string;
   placeholder: string;
   value: string;
@@ -72,6 +84,7 @@ function FormField({
   value,
   onChange,
   icon,
+  error,
   password = false,
   keyboardType = "default",
   capitalize = "none",
@@ -83,7 +96,13 @@ function FormField({
     <View style={styles.field}>
       <Text style={styles.label}>{label}</Text>
 
-      <View style={[styles.inputBox, focused && styles.inputFocused]}>
+      <View
+        style={[
+          styles.inputBox,
+          focused && styles.inputFocused,
+          !!error && styles.inputInvalid,
+        ]}
+      >
         {icon && (
           <Ionicons name={icon} size={20} color={colors.secondaryText} />
         )}
@@ -118,15 +137,13 @@ function FormField({
           </Pressable>
         )}
       </View>
+
+      <FieldError message={error} />
     </View>
   );
 }
 
 export default function SignupForm({ onLogin }: { onLogin: () => void }) {
-  function goToLogin() {
-    onLogin();
-  }
-
   const insets = useSafeAreaInsets();
 
   const [firstName, setFirstName] = useState("");
@@ -139,9 +156,58 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
   const [password, setPassword] = useState("");
   const [agreed, setAgreed] = useState(false);
 
-  const [country, setCountry] = useState(countries[0]);
+  const [country, setCountry] = useState<Country>(defaultCountry);
   const [countryOpen, setCountryOpen] = useState(false);
   const [phoneFocused, setPhoneFocused] = useState(false);
+  const [errors, setErrors] = useState<Errors>({});
+  const shake = useRef(new Animated.Value(0)).current;
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  // Vertical position of each row, used to scroll to the first error.
+  const rowY = useRef<Record<string, number>>({});
+
+  function setError(field: keyof Errors, message?: string) {
+    setErrors((current) => ({ ...current, [field]: message }));
+  }
+
+  function showErrors(next: Errors) {
+    setErrors(next);
+
+    const row = next.firstName
+      ? "name"
+      : next.lastName
+        ? "lastName"
+        : next.phone
+          ? "phone"
+          : next.email
+            ? "email"
+            : next.username || next.password
+              ? "account"
+              : "agreed";
+    scrollRef.current?.scrollTo({
+      y: Math.max(0, (rowY.current[row] ?? 0) - spacing.md),
+      animated: true,
+    });
+
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((reduced) => {
+        if (reduced) return;
+        Animated.sequence(
+          [-10, 10, -8, 8, -4, 0].map((toValue) =>
+            Animated.timing(shake, {
+              toValue,
+              duration: 50,
+              useNativeDriver: true,
+            }),
+          ),
+        ).start();
+      })
+      .catch(() => {});
+  }
+
+  const trackRow =
+    (name: string) => (event: { nativeEvent: { layout: { y: number } } }) => {
+      rowY.current[name] = event.nativeEvent.layout.y;
+    };
   const [submitting, setSubmitting] = useState(false);
   const [signupError, setSignupError] = useState("");
 
@@ -153,37 +219,28 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
     if (submitting) return;
     setSignupError("");
 
-    if (
-      !firstName.trim() ||
-      !lastName.trim() ||
-      !phone.trim() ||
-      !email.trim() ||
-      !username.trim() ||
-      !password
-    ) {
-      Alert.alert("Missing fields", "Please complete the required fields.");
+    const next: Errors = {};
+    if (!firstName.trim()) next.firstName = "First name is required.";
+    if (!lastName.trim()) next.lastName = "Last name is required.";
+
+    const invalidPhone = getPhoneError(phone, country.iso);
+    if (invalidPhone) next.phone = invalidPhone;
+
+    if (!email.trim()) next.email = "Email is required.";
+    else if (!/^\S+@\S+\.\S+$/.test(email.trim())) {
+      next.email = "Enter a valid email address.";
+    }
+
+    if (!username.trim()) next.username = "Username is required.";
+    if (!password) next.password = "Password is required.";
+    if (!agreed) next.agreed = "Please accept the terms to continue.";
+
+    if (Object.keys(next).length > 0) {
+      showErrors(next);
       return;
     }
 
-    if (!agreed) {
-      Alert.alert(
-        "Agreement required",
-        "Please agree to the Terms of Service and Privacy Policy.",
-      );
-      return;
-    }
-
-    const raw = phone.trim();
-    const digits = raw.replace(/\D/g, "");
-    const phoneNumber = raw.startsWith("+")
-      ? `+${digits}`
-      : `${country.code}${digits.replace(/^0+/, "")}`;
-
-    if (!/^\+\d{8,15}$/.test(phoneNumber)) {
-      Alert.alert("Invalid phone", "Please enter a valid phone number.");
-      return;
-    }
-
+    setErrors({});
     setSubmitting(true);
 
     try {
@@ -194,7 +251,8 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
         middle_name: middleName.trim() || undefined,
         last_name: lastName.trim(),
         email: signupEmail,
-        phone_number: phoneNumber,
+        phone_country_code: country.code,
+        phone_number: toNationalNumber(phone, country.iso),
         username: username.trim(),
         password,
       });
@@ -203,8 +261,10 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
         pathname: "/verify-otp",
         params: { email: signupEmail },
       });
-    } catch (error: any) {
-      setSignupError(error.message);
+    } catch (error) {
+      setSignupError(
+        error instanceof Error ? error.message : "Please try again.",
+      );
     } finally {
       setSubmitting(false);
     }
@@ -214,35 +274,39 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
     <>
       <View style={styles.scrollFrame}>
         <ScrollView
-          style={styles.scrollView}
+          ref={scrollRef}
+          style={styles.flex}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           {/* Signup form surface */}
           <View
-            style={[
-              styles.main,
-              {
-                paddingBottom: insets.bottom + spacing.xl,
-              },
-            ]}
+            style={[styles.main, { paddingBottom: insets.bottom + spacing.xl }]}
           >
-            <View style={styles.formContent}>
+            <Animated.View
+              style={[
+                styles.formContent,
+                { transform: [{ translateX: shake }] },
+              ]}
+            >
               <Text style={styles.title}>Create an account?</Text>
 
               {/* First and middle name */}
-              <View style={styles.row}>
+              <View style={styles.row} onLayout={trackRow("name")}>
                 <View style={styles.flex}>
                   <FormField
                     label="First Name"
                     placeholder="First name"
                     value={firstName}
-                    onChange={setFirstName}
+                    onChange={(text) => {
+                      setFirstName(text);
+                      setError("firstName");
+                    }}
+                    error={errors.firstName}
                     capitalize="words"
                   />
                 </View>
-
                 <View style={styles.flex}>
                   <FormField
                     label="Middle Name"
@@ -255,17 +319,20 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
               </View>
 
               {/* Last name and suffix */}
-              <View style={styles.row}>
+              <View style={styles.row} onLayout={trackRow("lastName")}>
                 <View style={styles.flex}>
                   <FormField
                     label="Last Name"
                     placeholder="Last name"
                     value={lastName}
-                    onChange={setLastName}
+                    onChange={(text) => {
+                      setLastName(text);
+                      setError("lastName");
+                    }}
+                    error={errors.lastName}
                     capitalize="words"
                   />
                 </View>
-
                 <View style={styles.flex}>
                   <FormField
                     label="Suffix"
@@ -277,14 +344,14 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
               </View>
 
               {/* Phone number */}
-              <View style={styles.field}>
+              <View style={styles.field} onLayout={trackRow("phone")}>
                 <Text style={styles.label}>Phone Number</Text>
 
                 <View
                   style={[
                     styles.inputBox,
-                    styles.phoneBox,
                     phoneFocused && styles.inputFocused,
+                    !!errors.phone && styles.inputInvalid,
                   ]}
                 >
                   <Pressable
@@ -295,7 +362,6 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
                   >
                     <Text style={styles.flag}>{country.flag}</Text>
                     <Text style={styles.countryCode}>{country.code}</Text>
-
                     <Ionicons
                       name="chevron-down"
                       size={14}
@@ -306,15 +372,28 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
                   <TextInput
                     style={styles.input}
                     value={phone}
-                    onChangeText={setPhone}
-                    placeholder="9xx xxx xxxx"
+                    onChangeText={(text) => {
+                      setPhone(sanitizePhone(text, phone, country.iso));
+                      setError("phone");
+                    }}
+                    placeholder={country.placeholder}
                     placeholderTextColor={colors.muted}
-                    keyboardType="phone-pad"
+                    keyboardType="number-pad"
                     onFocus={() => setPhoneFocused(true)}
-                    onBlur={() => setPhoneFocused(false)}
+                    onBlur={() => {
+                      setPhoneFocused(false);
+                      if (phone) {
+                        setError(
+                          "phone",
+                          getPhoneError(phone, country.iso) ?? undefined,
+                        );
+                      }
+                    }}
                     accessibilityLabel="Phone number"
                   />
                 </View>
+
+                <FieldError message={errors.phone} />
               </View>
 
               {/* Email */}
@@ -322,65 +401,86 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
                 label="Email"
                 placeholder="you@domain.com"
                 value={email}
-                onChange={setEmail}
+                onChange={(text) => {
+                  setEmail(text);
+                  setError("email");
+                }}
+                error={errors.email}
                 icon="mail-outline"
                 keyboardType="email-address"
               />
 
               {/* Username and password */}
-              <View style={styles.row}>
+              <View style={styles.row} onLayout={trackRow("account")}>
                 <View style={styles.flex}>
                   <FormField
                     label="Username"
                     placeholder="yourusername"
                     value={username}
-                    onChange={setUsername}
+                    onChange={(text) => {
+                      setUsername(text);
+                      setError("username");
+                    }}
+                    error={errors.username}
                   />
                 </View>
-
                 <View style={styles.flex}>
                   <FormField
                     label="Password"
                     placeholder="••••••••"
                     value={password}
-                    onChange={setPassword}
+                    onChange={(text) => {
+                      setPassword(text);
+                      setError("password");
+                    }}
+                    error={errors.password}
                     password
                   />
                 </View>
               </View>
 
               {/* Terms agreement */}
-              <View style={styles.agreement}>
-                <Pressable
-                  style={[styles.checkbox, agreed && styles.checkboxChecked]}
-                  onPress={() => setAgreed(!agreed)}
-                  accessibilityRole="checkbox"
-                  accessibilityLabel="Agree to terms and privacy policy"
-                  accessibilityState={{ checked: agreed }}
-                  hitSlop={8}
-                >
-                  {agreed && (
-                    <Ionicons name="checkmark" size={14} color={colors.white} />
-                  )}
-                </Pressable>
+              <View onLayout={trackRow("agreed")} style={styles.field}>
+                <View style={styles.agreement}>
+                  <Pressable
+                    style={[styles.checkbox, agreed && styles.checkboxChecked]}
+                    onPress={() => {
+                      setAgreed(!agreed);
+                      setError("agreed");
+                    }}
+                    accessibilityRole="checkbox"
+                    accessibilityLabel="Agree to terms and privacy policy"
+                    accessibilityState={{ checked: agreed }}
+                    hitSlop={8}
+                  >
+                    {agreed && (
+                      <Ionicons
+                        name="checkmark"
+                        size={14}
+                        color={colors.white}
+                      />
+                    )}
+                  </Pressable>
 
-                <Text style={styles.agreementText}>
-                  I agree to the{" "}
-                  <Text
-                    style={styles.link}
-                    onPress={() => preview("Terms of Service preview")}
-                  >
-                    Terms of Service
-                  </Text>{" "}
-                  and{" "}
-                  <Text
-                    style={styles.link}
-                    onPress={() => preview("Privacy Policy preview")}
-                  >
-                    Privacy Policy
+                  <Text style={styles.agreementText}>
+                    I agree to the{" "}
+                    <Text
+                      style={styles.link}
+                      onPress={() => preview("Terms of Service preview")}
+                    >
+                      Terms of Service
+                    </Text>{" "}
+                    and{" "}
+                    <Text
+                      style={styles.link}
+                      onPress={() => preview("Privacy Policy preview")}
+                    >
+                      Privacy Policy
+                    </Text>
+                    .
                   </Text>
-                  .
-                </Text>
+                </View>
+                <FieldError message={errors.agreed} />
               </View>
 
               {signupError !== "" && (
@@ -448,13 +548,12 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
                   <Text style={styles.socialText}>Apple</Text>
                 </Pressable>
               </View>
-            </View>
+            </Animated.View>
 
             {/* Login footer */}
             <View style={styles.footer}>
               <Text style={styles.footerText}>Already have an account? </Text>
-
-              <Pressable onPress={goToLogin} accessibilityRole="link">
+              <Pressable onPress={onLogin} accessibilityRole="link">
                 <Text style={styles.link}>Login</Text>
               </Pressable>
             </View>
@@ -462,47 +561,24 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
         </ScrollView>
       </View>
 
-      {/* Country selector */}
-      <Modal
+      <CountryPicker
         visible={countryOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setCountryOpen(false)}
-      >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Select country</Text>
-
-            {countries.map((item) => (
-              <Pressable
-                key={item.name}
-                style={styles.countryOption}
-                onPress={() => {
-                  setCountry(item);
-                  setCountryOpen(false);
-                }}
-              >
-                <Text style={styles.optionText}>
-                  {item.flag} {item.name}
-                </Text>
-                <Text style={styles.countryCode}>{item.code}</Text>
-              </Pressable>
-            ))}
-
-            <Pressable
-              onPress={() => setCountryOpen(false)}
-              style={styles.cancel}
-            >
-              <Text style={styles.link}>Cancel</Text>
-            </Pressable>
-          </View>
-        </View>
-      </Modal>
+        onClose={() => setCountryOpen(false)}
+        onSelect={(item) => {
+          setCountry(item);
+          // A number typed for another country may not fit the new one.
+          setPhone("");
+          setError("phone");
+        }}
+      />
     </>
   );
 }
 
 const styles = StyleSheet.create({
+  flex: { flex: 1, minWidth: 0 },
+  row: { flexDirection: "row", gap: spacing.sm },
+
   errorBanner: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -514,102 +590,32 @@ const styles = StyleSheet.create({
     borderColor: "#fecaca",
   },
   errorContent: { flex: 1, gap: 4 },
-  errorTitle: {
-    fontFamily: fonts.semibold,
-    fontSize: 14,
-    color: "#991b1b",
-  },
+  errorTitle: { fontFamily: fonts.semibold, fontSize: 14, color: "#991b1b" },
   errorText: {
     fontFamily: fonts.regular,
     fontSize: 14,
     lineHeight: 21,
     color: "#991b1b",
   },
-  flex: {
-    flex: 1,
-    minWidth: 0,
-  },
-
-  safe: {
-    flex: 1,
-    backgroundColor: colors.primary,
-  },
-
-  loading: {
-    flex: 1,
-    backgroundColor: colors.primary,
-  },
-
-  // Header
-  header: {
-    backgroundColor: colors.primary,
-    padding: 24,
-    gap: 16,
-    overflow: "hidden",
-  },
-
-  brandRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
-
-  logo: {
-    width: 32,
-    height: 32,
-    borderRadius: 7.04,
-    backgroundColor: colors.primaryHover,
-    borderWidth: 1,
-    borderColor: colors.logoBorder,
-  },
-
-  logoBar: {
-    position: "absolute",
-    bottom: "23%",
-    width: 4.32,
-    borderRadius: 4,
-    backgroundColor: colors.white,
-  },
-
-  brandText: {
-    fontFamily: fonts.bold,
-    fontSize: 20,
-    lineHeight: 26,
-    color: colors.white,
-  },
-
-  accentText: {
-    color: colors.accent,
-  },
-
-  headerTitle: {
-    fontFamily: fonts.bold,
-    fontSize: 28,
-    lineHeight: 35,
-    color: colors.white,
-  },
-
-  decoration: {
-    position: "absolute",
-    bottom: 0,
-    right: 24,
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: 4,
-    opacity: 0.15,
-  },
-
-  decorBar: {
-    width: 16,
-    borderTopLeftRadius: 4,
-    borderTopRightRadius: 4,
-  },
 
   // Form surface
-  formContent: {
-    gap: spacing.lg,
+  scrollFrame: {
+    flex: 1,
+    backgroundColor: colors.white,
+    borderTopLeftRadius: 12,
+    borderTopRightRadius: 12,
+    paddingTop: 24,
+    overflow: "hidden",
   },
-
+  scrollContent: { flexGrow: 1, backgroundColor: colors.white },
+  main: {
+    flex: 1,
+    backgroundColor: colors.white,
+    paddingHorizontal: 24,
+    justifyContent: "space-between",
+    gap: 24,
+  },
+  formContent: { gap: spacing.lg },
   title: {
     fontFamily: fonts.bold,
     fontSize: 24,
@@ -617,23 +623,14 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
 
-  row: {
-    flexDirection: "row",
-    gap: spacing.sm,
-  },
-
   // Fields
-  field: {
-    gap: spacing.xs,
-  },
-
+  field: { gap: spacing.xs },
   label: {
     fontFamily: fonts.medium,
     fontSize: 12,
     lineHeight: 18,
     color: colors.text,
   },
-
   inputBox: {
     minHeight: 48,
     borderRadius: 9999,
@@ -645,12 +642,19 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     gap: spacing.sm,
   },
-
   inputFocused: {
     borderColor: colors.primary,
     backgroundColor: colors.white,
   },
-
+  inputInvalid: { borderColor: "#dc2626", backgroundColor: "#fef2f2" },
+  errorRow: { flexDirection: "row", alignItems: "center", gap: 4 },
+  fieldErrorText: {
+    flex: 1,
+    fontFamily: fonts.regular,
+    fontSize: 12,
+    lineHeight: 18,
+    color: "#b91c1c",
+  },
   input: {
     flex: 1,
     minWidth: 0,
@@ -661,11 +665,6 @@ const styles = StyleSheet.create({
   },
 
   // Phone
-  phoneBox: {
-    paddingLeft: spacing.md,
-    paddingRight: spacing.md,
-  },
-
   countryButton: {
     flexDirection: "row",
     alignItems: "center",
@@ -674,11 +673,7 @@ const styles = StyleSheet.create({
     borderRightWidth: 1,
     borderRightColor: colors.border,
   },
-
-  flag: {
-    fontSize: 18,
-  },
-
+  flag: { fontSize: 18 },
   countryCode: {
     fontFamily: fonts.medium,
     fontSize: 14,
@@ -691,7 +686,6 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
     gap: spacing.sm,
   },
-
   checkbox: {
     width: 18,
     height: 18,
@@ -703,12 +697,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-
   checkboxChecked: {
     backgroundColor: colors.primary,
     borderColor: colors.primary,
   },
-
   agreementText: {
     flex: 1,
     fontFamily: fonts.regular,
@@ -716,7 +708,6 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     color: colors.secondaryText,
   },
-
   link: {
     fontFamily: fonts.medium,
     fontSize: 12,
@@ -724,7 +715,7 @@ const styles = StyleSheet.create({
     color: colors.secondary,
   },
 
-  // Signup button
+  // Buttons
   primaryButton: {
     minHeight: 48,
     backgroundColor: colors.primary,
@@ -734,7 +725,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     elevation: 2,
   },
-
   primaryText: {
     fontFamily: fonts.semibold,
     fontSize: 12,
@@ -742,33 +732,19 @@ const styles = StyleSheet.create({
     letterSpacing: 1.5,
     color: colors.white,
   },
-
-  pressed: {
-    backgroundColor: colors.primaryHover,
-    opacity: 0.9,
-  },
-
-  // Divider
-  dividerRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.md,
-  },
-
+  pressed: { backgroundColor: colors.primaryHover, opacity: 0.9 },
+  dividerRow: { flexDirection: "row", alignItems: "center", gap: spacing.md },
   line: {
     flex: 1,
     height: StyleSheet.hairlineWidth,
     backgroundColor: colors.border,
   },
-
   dividerText: {
     fontFamily: fonts.medium,
     fontSize: 12,
     lineHeight: 18,
     color: colors.secondaryText,
   },
-
-  // Social buttons
   socialButton: {
     flex: 1,
     minHeight: 48,
@@ -779,7 +755,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: spacing.sm,
   },
-
   socialText: {
     fontFamily: fonts.medium,
     fontSize: 12,
@@ -794,80 +769,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
     flexWrap: "wrap",
   },
-
   footerText: {
     fontFamily: fonts.regular,
     fontSize: 14,
     lineHeight: 21,
     color: colors.secondaryText,
-  },
-
-  // Country modal
-  modalBackdrop: {
-    flex: 1,
-    justifyContent: "center",
-    padding: spacing.lg,
-    backgroundColor: "rgba(16,28,44,0.5)",
-  },
-
-  modalCard: {
-    backgroundColor: colors.white,
-    borderRadius: 12,
-    padding: spacing.lg,
-    gap: spacing.sm,
-  },
-
-  modalTitle: {
-    fontFamily: fonts.semibold,
-    fontSize: 20,
-    color: colors.text,
-    marginBottom: spacing.sm,
-  },
-
-  countryOption: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: spacing.sm,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.border,
-  },
-
-  optionText: {
-    fontFamily: fonts.regular,
-    fontSize: 14,
-    color: colors.text,
-  },
-
-  cancel: {
-    alignItems: "center",
-    padding: spacing.sm,
-  },
-
-  scrollFrame: {
-    flex: 1,
-    backgroundColor: colors.white,
-    borderTopLeftRadius: 12,
-    borderTopRightRadius: 12,
-    paddingTop: 24,
-    overflow: "hidden",
-  },
-
-  scrollView: {
-    flex: 1,
-  },
-
-  scrollContent: {
-    flexGrow: 1,
-    backgroundColor: colors.white,
-  },
-
-  main: {
-    flex: 1,
-    backgroundColor: colors.white,
-    paddingHorizontal: 24,
-    paddingTop: 0,
-    justifyContent: "space-between",
-    gap: 24,
   },
 });
