@@ -39,3 +39,27 @@ export async function verifyOtp(email: string, otp: string): Promise<boolean> {
     clearTimeout(timeout);
   }
 }
+
+export async function resendOtp(email: string): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+
+  try {
+    const response = await fetch(
+      `${process.env.EXPO_PUBLIC_API_URL}/api/auth/resend-otp`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email }),
+        signal: controller.signal,
+      },
+    );
+
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+      throw new Error(data?.error ?? "Couldn't resend the code.");
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}

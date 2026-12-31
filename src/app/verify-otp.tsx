@@ -1,7 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -13,10 +13,11 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
-import { verifyOtp } from "../api/auth";
+import { resendOtp, verifyOtp } from "../api/auth";
 import OtpInput, { OtpStatus } from "../components/OtpInput";
 
 const CODE_LENGTH = 6;
+const RESEND_COOLDOWN_SECONDS = 60;
 
 export default function VerifyOtpScreen() {
   const router = useRouter();
@@ -24,7 +25,43 @@ export default function VerifyOtpScreen() {
   const [code, setCode] = useState("");
   const [status, setStatus] = useState<OtpStatus>("idle");
   const [message, setMessage] = useState("");
-  const canVerify = code.length === CODE_LENGTH && status === "idle";
+  const [isResending, setIsResending] = useState(false);
+  const canVerify =
+    code.length === CODE_LENGTH && status === "idle" && !isResending;
+  const [cooldown, setCooldown] = useState(0);
+  const canResend =
+    !isResending &&
+    cooldown === 0 &&
+    status !== "verifying" &&
+    status !== "success";
+
+  useEffect(() => {
+    if (cooldown === 0) return;
+    const timer = setTimeout(() => setCooldown(cooldown - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [cooldown]);
+
+  const handleResend = async () => {
+    if (!email) {
+      setMessage("Email is missing. Go back and sign up again.");
+      return;
+    }
+    setIsResending(true);
+    setMessage("");
+    try {
+      await resendOtp(email);
+      setCode("");
+      setStatus("idle");
+      setCooldown(RESEND_COOLDOWN_SECONDS);
+      setMessage("A new code was sent. Check your email.");
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Couldn't resend the code.",
+      );
+    } finally {
+      setIsResending(false);
+    }
+  };
 
   const handleChange = (next: string) => {
     setCode(next);
@@ -118,7 +155,21 @@ export default function VerifyOtpScreen() {
               <Text style={styles.description}>
                 Didn&apos;t receive the code?
               </Text>
-              <Text style={styles.link}>Resend Code</Text>
+              <Pressable
+                onPress={handleResend}
+                disabled={!canResend}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: !canResend }}
+              >
+                <Text style={[styles.link, !canResend && styles.linkDisabled]}>
+                  {isResending
+                    ? "Sending..."
+                    : cooldown > 0
+                      ? `Resend Code in ${cooldown}s`
+                      : "Resend Code"}
+                </Text>
+              </Pressable>
             </View>
           </View>
 
@@ -190,6 +241,10 @@ const styles = StyleSheet.create({
     fontFamily: "PlusJakartaSans_600SemiBold",
     fontSize: 14,
     color: "#d96b43",
+  },
+
+  linkDisabled: {
+    opacity: 0.5,
   },
 
   fields: {
