@@ -30,6 +30,7 @@ import { Ionicons } from "@expo/vector-icons";
 import { useFonts } from "expo-font";
 import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
+import { signInWithGoogle } from "../api/google";
 
 import {
   PlusJakartaSans_400Regular,
@@ -64,6 +65,7 @@ const F = {
 };
 
 const NO_ERRORS = { username: "", password: "", form: "" };
+const SHOW_APPLE_LOGIN = false;
 
 // Animation helper
 function range(
@@ -444,6 +446,25 @@ export default function LoginExperience({
     }
   };
 
+  const handleGoogle = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
+    setLoading(true);
+    setErrors(NO_ERRORS);
+
+    try {
+      const user = await signInWithGoogle();
+      if (user) Alert.alert("Loanify", `Signed in as ${user.email}`);
+    } catch (error) {
+      showErrors({
+        form: error instanceof Error ? error.message : "Google login failed.",
+      });
+    } finally {
+      submitting.current = false;
+      setLoading(false);
+    }
+  };
+
   if (!loaded && !fontError) {
     return <View style={s.screen} />;
   }
@@ -708,23 +729,24 @@ export default function LoginExperience({
                   <View style={s.socialRow}>
                     <Pressable
                       style={s.social}
-                      onPress={() =>
-                        preview("Google login is not connected yet.")
-                      }
+                      onPress={handleGoogle}
+                      disabled={loading}
                     >
                       <Ionicons name="logo-google" size={18} color={C.white} />
                       <Text style={s.socialText}>Google</Text>
                     </Pressable>
 
-                    <Pressable
-                      style={s.social}
-                      onPress={() =>
-                        preview("Apple login is not connected yet.")
-                      }
-                    >
-                      <Ionicons name="logo-apple" size={20} color={C.white} />
-                      <Text style={s.socialText}>Apple</Text>
-                    </Pressable>
+                    {SHOW_APPLE_LOGIN && (
+                      <Pressable
+                        style={s.social}
+                        onPress={() =>
+                          preview("Apple login is not connected yet.")
+                        }
+                      >
+                        <Ionicons name="logo-apple" size={20} color={C.white} />
+                        <Text style={s.socialText}>Apple</Text>
+                      </Pressable>
+                    )}
                   </View>
                 </View>
 

@@ -20,6 +20,8 @@ import CountryPicker from "./CountryPicker";
 import { Ionicons } from "@expo/vector-icons";
 import { router } from "expo-router";
 
+const SHOW_APPLE_LOGIN = false;
+
 // Warm Financial Clarity
 const colors = {
   primary: "#101c2c",
@@ -537,16 +539,24 @@ export default function SignupForm({ onLogin }: { onLogin: () => void }) {
                   <Text style={styles.socialText}>Google</Text>
                 </Pressable>
 
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.socialButton,
-                    pressed && styles.pressed,
-                  ]}
-                  onPress={() => preview("Apple signup is not connected yet.")}
-                >
-                  <Ionicons name="logo-apple" size={20} color={colors.white} />
-                  <Text style={styles.socialText}>Apple</Text>
-                </Pressable>
+                {SHOW_APPLE_LOGIN && (
+                  <Pressable
+                    style={({ pressed }) => [
+                      styles.socialButton,
+                      pressed && styles.pressed,
+                    ]}
+                    onPress={() =>
+                      preview("Apple signup is not connected yet.")
+                    }
+                  >
+                    <Ionicons
+                      name="logo-apple"
+                      size={20}
+                      color={colors.white}
+                    />
+                    <Text style={styles.socialText}>Apple</Text>
+                  </Pressable>
+                )}
               </View>
             </Animated.View>
 
